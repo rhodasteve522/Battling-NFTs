@@ -10,7 +10,9 @@
     speed: uint,
     health: uint,
     wins: uint,
-    losses: uint
+    losses: uint,
+    level: uint,
+    experience: uint
 })
 
 (define-map active-battles uint {
@@ -71,14 +73,60 @@
     )
 )
 
+(define-private (calculate-experience-gain (is-winner bool) (level uint))
+    (if is-winner
+        (+ u50 (* level u10))
+        (+ u20 (* level u5))
+    )
+)
+
+(define-private (calculate-level-from-experience (experience uint))
+    (+ u1 (/ experience u200))
+)
+
+(define-private (get-stat-bonus (level uint))
+    (if (> level u1)
+        (- level u1)
+        u0
+    )
+)
+
 (define-private (update-nft-stats (winner-id uint) (loser-id uint))
     (let ((winner-stats (unwrap-panic (map-get? nft-attributes winner-id)))
           (loser-stats (unwrap-panic (map-get? nft-attributes loser-id))))
-        (begin
-            (map-set nft-attributes winner-id 
-                (merge winner-stats { wins: (+ (get wins winner-stats) u1) }))
-            (map-set nft-attributes loser-id 
-                (merge loser-stats { losses: (+ (get losses loser-stats) u1) }))
+        (let ((winner-exp-gain (calculate-experience-gain true (get level winner-stats)))
+              (loser-exp-gain (calculate-experience-gain false (get level loser-stats))))
+            (let ((winner-new-exp (+ (get experience winner-stats) winner-exp-gain))
+                  (loser-new-exp (+ (get experience loser-stats) loser-exp-gain)))
+                (let ((winner-new-level (calculate-level-from-experience winner-new-exp))
+                      (loser-new-level (calculate-level-from-experience loser-new-exp)))
+                    (let ((winner-stat-bonus (get-stat-bonus winner-new-level))
+                          (loser-stat-bonus (get-stat-bonus loser-new-level)))
+                        (begin
+                            (map-set nft-attributes winner-id 
+                                (merge winner-stats { 
+                                    wins: (+ (get wins winner-stats) u1),
+                                    experience: winner-new-exp,
+                                    level: winner-new-level,
+                                    attack: (+ (get attack winner-stats) winner-stat-bonus),
+                                    defense: (+ (get defense winner-stats) winner-stat-bonus),
+                                    speed: (+ (get speed winner-stats) winner-stat-bonus),
+                                    health: (+ (get health winner-stats) winner-stat-bonus)
+                                }))
+                            (map-set nft-attributes loser-id 
+                                (merge loser-stats { 
+                                    losses: (+ (get losses loser-stats) u1),
+                                    experience: loser-new-exp,
+                                    level: loser-new-level,
+                                    attack: (+ (get attack loser-stats) loser-stat-bonus),
+                                    defense: (+ (get defense loser-stats) loser-stat-bonus),
+                                    speed: (+ (get speed loser-stats) loser-stat-bonus),
+                                    health: (+ (get health loser-stats) loser-stat-bonus)
+                                }))
+                        )
+                    )
+                )
+            )
         )
     )
 )
@@ -96,7 +144,9 @@
                 speed: speed,
                 health: health,
                 wins: u0,
-                losses: u0
+                losses: u0,
+                level: u1,
+                experience: u0
             })
             (var-set last-token-id token-id)
             (ok token-id)
@@ -225,8 +275,25 @@
             losses: (get losses stats),
             win-rate: (if (is-eq (+ (get wins stats) (get losses stats)) u0)
                          u0
-                         (/ (* (get wins stats) u100) (+ (get wins stats) (get losses stats))))
+                         (/ (* (get wins stats) u100) (+ (get wins stats) (get losses stats)))),
+            level: (get level stats),
+            experience: (get experience stats),
+            next-level-exp: (* (get level stats) u200)
         })
+        err-nft-not-found
+    )
+)
+
+(define-read-only (get-nft-level (token-id uint))
+    (match (map-get? nft-attributes token-id)
+        stats (ok (get level stats))
+        err-nft-not-found
+    )
+)
+
+(define-read-only (get-nft-experience (token-id uint))
+    (match (map-get? nft-attributes token-id)
+        stats (ok (get experience stats))
         err-nft-not-found
     )
 )
