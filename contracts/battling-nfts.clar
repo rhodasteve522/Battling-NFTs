@@ -31,6 +31,12 @@
     battle-log: (string-ascii 200)
 })
 
+(define-map marketplace-listings uint {
+    seller: principal,
+    price: uint,
+    is-active: bool
+})
+
 (define-constant contract-owner tx-sender)
 (define-constant err-owner-only (err u100))
 (define-constant err-not-found (err u101))
@@ -40,6 +46,10 @@
 (define-constant err-nft-not-found (err u105))
 (define-constant err-same-nft (err u106))
 (define-constant err-battle-complete (err u107))
+(define-constant err-insufficient-funds (err u108))
+(define-constant err-not-listed (err u109))
+(define-constant err-already-listed (err u110))
+(define-constant err-invalid-price (err u111))
 
 (define-read-only (get-last-token-id)
     (var-get last-token-id)
@@ -295,5 +305,61 @@
     (match (map-get? nft-attributes token-id)
         stats (ok (get experience stats))
         err-nft-not-found
+    )
+)
+
+(define-read-only (get-marketplace-listing (token-id uint))
+    (map-get? marketplace-listings token-id)
+)
+
+(define-read-only (is-nft-listed (token-id uint))
+    (match (map-get? marketplace-listings token-id)
+        listing (get is-active listing)
+        false
+    )
+)
+
+(define-public (list-nft-for-sale (token-id uint) (price uint))
+    (let ((nft-owner (unwrap! (nft-get-owner? battle-nft token-id) err-nft-not-found)))
+        (begin
+            (asserts! (is-eq tx-sender nft-owner) err-not-owner)
+            (asserts! (> price u0) err-invalid-price)
+            (asserts! (not (is-nft-listed token-id)) err-already-listed)
+            (map-set marketplace-listings token-id {
+                seller: tx-sender,
+                price: price,
+                is-active: true
+            })
+            (ok true)
+        )
+    )
+)
+
+(define-public (cancel-nft-listing (token-id uint))
+    (let ((listing (unwrap! (map-get? marketplace-listings token-id) err-not-listed)))
+        (begin
+            (asserts! (is-eq tx-sender (get seller listing)) err-not-owner)
+            (asserts! (get is-active listing) err-not-listed)
+            (map-set marketplace-listings token-id 
+                (merge listing { is-active: false }))
+            (ok true)
+        )
+    )
+)
+
+(define-public (buy-nft (token-id uint))
+    (let ((listing (unwrap! (map-get? marketplace-listings token-id) err-not-listed)))
+        (let ((seller (get seller listing))
+              (price (get price listing)))
+            (begin
+                (asserts! (get is-active listing) err-not-listed)
+                (asserts! (not (is-eq tx-sender seller)) err-not-owner)
+                (try! (stx-transfer? price tx-sender seller))
+                (try! (nft-transfer? battle-nft token-id seller tx-sender))
+                (map-set marketplace-listings token-id 
+                    (merge listing { is-active: false }))
+                (ok true)
+            )
+        )
     )
 )
