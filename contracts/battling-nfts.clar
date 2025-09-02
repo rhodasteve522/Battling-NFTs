@@ -2,6 +2,7 @@
 
 (define-data-var last-token-id uint u0)
 (define-data-var battle-counter uint u0)
+(define-data-var tournament-counter uint u0)
 
 (define-map nft-attributes uint {
     name: (string-ascii 50),
@@ -37,6 +38,21 @@
     is-active: bool
 })
 
+(define-map tournaments uint {
+    organizer: principal,
+    entry-fee: uint,
+    prize-pool: uint,
+    max-participants: uint,
+    current-participants: uint,
+    status: (string-ascii 20),
+    winner: (optional uint)
+})
+
+(define-map tournament-participants { tournament-id: uint, participant: principal } {
+    nft-id: uint,
+    registered-at: uint
+})
+
 (define-constant contract-owner tx-sender)
 (define-constant err-owner-only (err u100))
 (define-constant err-not-found (err u101))
@@ -50,6 +66,12 @@
 (define-constant err-not-listed (err u109))
 (define-constant err-already-listed (err u110))
 (define-constant err-invalid-price (err u111))
+(define-constant err-tournament-not-found (err u112))
+(define-constant err-tournament-full (err u113))
+(define-constant err-tournament-not-open (err u114))
+(define-constant err-already-registered (err u115))
+(define-constant err-not-registered (err u116))
+(define-constant err-tournament-not-ready (err u117))
 
 (define-read-only (get-last-token-id)
     (var-get last-token-id)
@@ -359,6 +381,98 @@
                 (map-set marketplace-listings token-id 
                     (merge listing { is-active: false }))
                 (ok true)
+            )
+        )
+    )
+)
+
+(define-read-only (get-tournament-info (tournament-id uint))
+    (map-get? tournaments tournament-id)
+)
+
+(define-read-only (get-tournament-participant (tournament-id uint) (participant principal))
+    (map-get? tournament-participants { tournament-id: tournament-id, participant: participant })
+)
+
+(define-read-only (is-participant-registered (tournament-id uint) (participant principal))
+    (is-some (map-get? tournament-participants { tournament-id: tournament-id, participant: participant }))
+)
+
+(define-public (create-tournament (entry-fee uint) (max-participants uint))
+    (let ((tournament-id (+ (var-get tournament-counter) u1)))
+        (begin
+            (asserts! (> max-participants u1) err-invalid-battle)
+            (asserts! (> entry-fee u0) err-invalid-price)
+            (map-set tournaments tournament-id {
+                organizer: tx-sender,
+                entry-fee: entry-fee,
+                prize-pool: u0,
+                max-participants: max-participants,
+                current-participants: u0,
+                status: "open",
+                winner: none
+            })
+            (var-set tournament-counter tournament-id)
+            (ok tournament-id)
+        )
+    )
+)
+
+(define-public (join-tournament (tournament-id uint) (nft-id uint))
+    (let ((tournament-info (unwrap! (map-get? tournaments tournament-id) err-tournament-not-found))
+          (nft-owner (unwrap! (nft-get-owner? battle-nft nft-id) err-nft-not-found)))
+        (begin
+            (asserts! (is-eq tx-sender nft-owner) err-not-owner)
+            (asserts! (is-eq (get status tournament-info) "open") err-tournament-not-open)
+            (asserts! (< (get current-participants tournament-info) (get max-participants tournament-info)) err-tournament-full)
+            (asserts! (not (is-participant-registered tournament-id tx-sender)) err-already-registered)
+            (try! (stx-transfer? (get entry-fee tournament-info) tx-sender (as-contract tx-sender)))
+            (map-set tournament-participants { tournament-id: tournament-id, participant: tx-sender } {
+                nft-id: nft-id,
+                registered-at: stacks-block-height
+            })
+            (map-set tournaments tournament-id 
+                (merge tournament-info { 
+                    current-participants: (+ (get current-participants tournament-info) u1),
+                    prize-pool: (+ (get prize-pool tournament-info) (get entry-fee tournament-info))
+                }))
+            (ok true)
+        )
+    )
+)
+
+(define-public (start-tournament (tournament-id uint))
+    (let ((tournament-info (unwrap! (map-get? tournaments tournament-id) err-tournament-not-found)))
+        (begin
+            (asserts! (is-eq tx-sender (get organizer tournament-info)) err-not-owner)
+            (asserts! (is-eq (get status tournament-info) "open") err-tournament-not-open)
+            (asserts! (is-eq (get current-participants tournament-info) (get max-participants tournament-info)) err-tournament-not-ready)
+            (map-set tournaments tournament-id 
+                (merge tournament-info { status: "active" }))
+            (ok true)
+        )
+    )
+)
+
+(define-public (declare-tournament-winner (tournament-id uint) (winner-nft uint))
+    (let ((tournament-info (unwrap! (map-get? tournaments tournament-id) err-tournament-not-found))
+          (winner-owner (unwrap! (nft-get-owner? battle-nft winner-nft) err-nft-not-found)))
+        (begin
+            (asserts! (is-eq tx-sender (get organizer tournament-info)) err-not-owner)
+            (asserts! (is-eq (get status tournament-info) "active") err-tournament-not-open)
+            (asserts! (is-participant-registered tournament-id winner-owner) err-not-registered)
+            (let ((organizer-fee (/ (get prize-pool tournament-info) u20))
+                  (winner-prize (- (get prize-pool tournament-info) organizer-fee)))
+                (begin
+                    (try! (as-contract (stx-transfer? winner-prize tx-sender winner-owner)))
+                    (try! (as-contract (stx-transfer? organizer-fee tx-sender (get organizer tournament-info))))
+                    (map-set tournaments tournament-id 
+                        (merge tournament-info { 
+                            status: "completed",
+                            winner: (some winner-nft)
+                        }))
+                    (ok true)
+                )
             )
         )
     )
