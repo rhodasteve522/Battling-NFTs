@@ -3,6 +3,7 @@
 (define-data-var last-token-id uint u0)
 (define-data-var battle-counter uint u0)
 (define-data-var tournament-counter uint u0)
+(define-data-var staking-pool uint u0)
 
 (define-map nft-attributes uint {
     name: (string-ascii 50),
@@ -53,6 +54,12 @@
     registered-at: uint
 })
 
+(define-map staked-nfts uint {
+    owner: principal,
+    staked-at: uint,
+    last-claim: uint
+})
+
 (define-constant contract-owner tx-sender)
 (define-constant err-owner-only (err u100))
 (define-constant err-not-found (err u101))
@@ -72,6 +79,9 @@
 (define-constant err-already-registered (err u115))
 (define-constant err-not-registered (err u116))
 (define-constant err-tournament-not-ready (err u117))
+(define-constant err-nft-staked (err u118))
+(define-constant err-nft-not-staked (err u119))
+(define-constant err-insufficient-pool (err u120))
 
 (define-read-only (get-last-token-id)
     (var-get last-token-id)
@@ -472,6 +482,83 @@
                             winner: (some winner-nft)
                         }))
                     (ok true)
+                )
+            )
+        )
+    )
+)
+
+(define-read-only (get-staking-pool)
+    (var-get staking-pool)
+)
+
+(define-read-only (get-staked-nft-info (nft-id uint))
+    (map-get? staked-nfts nft-id)
+)
+
+(define-read-only (is-nft-staked (nft-id uint))
+    (is-some (map-get? staked-nfts nft-id))
+)
+
+(define-read-only (calculate-staking-rewards (nft-id uint))
+    (match (map-get? staked-nfts nft-id)
+        stake-info (match (map-get? nft-attributes nft-id)
+            nft-stats (let ((blocks-staked (- stacks-block-height (get last-claim stake-info)))
+                            (level-multiplier (get level nft-stats))
+                            (base-reward u10))
+                (ok (* blocks-staked level-multiplier base-reward)))
+            err-nft-not-found)
+        err-nft-not-staked)
+)
+
+(define-public (deposit-to-staking-pool (amount uint))
+    (begin
+        (try! (stx-transfer? amount tx-sender (as-contract tx-sender)))
+        (var-set staking-pool (+ (var-get staking-pool) amount))
+        (ok true)
+    )
+)
+
+(define-public (stake-nft (nft-id uint))
+    (let ((nft-owner (unwrap! (nft-get-owner? battle-nft nft-id) err-nft-not-found)))
+        (begin
+            (asserts! (is-eq tx-sender nft-owner) err-not-owner)
+            (asserts! (not (is-nft-staked nft-id)) err-nft-staked)
+            (asserts! (not (is-nft-listed nft-id)) err-already-listed)
+            (map-set staked-nfts nft-id {
+                owner: tx-sender,
+                staked-at: stacks-block-height,
+                last-claim: stacks-block-height
+            })
+            (ok true)
+        )
+    )
+)
+
+(define-public (unstake-nft (nft-id uint))
+    (let ((stake-info (unwrap! (map-get? staked-nfts nft-id) err-nft-not-staked)))
+        (begin
+            (asserts! (is-eq tx-sender (get owner stake-info)) err-not-owner)
+            (try! (claim-staking-rewards nft-id))
+            (map-delete staked-nfts nft-id)
+            (ok true)
+        )
+    )
+)
+
+(define-public (claim-staking-rewards (nft-id uint))
+    (let ((stake-info (unwrap! (map-get? staked-nfts nft-id) err-nft-not-staked)))
+        (begin
+            (asserts! (is-eq tx-sender (get owner stake-info)) err-not-owner)
+            (let ((rewards (unwrap! (calculate-staking-rewards nft-id) err-nft-not-found)))
+                (begin
+                    (asserts! (>= (var-get staking-pool) rewards) err-insufficient-pool)
+                    (asserts! (> rewards u0) err-invalid-price)
+                    (try! (as-contract (stx-transfer? rewards tx-sender (get owner stake-info))))
+                    (var-set staking-pool (- (var-get staking-pool) rewards))
+                    (map-set staked-nfts nft-id 
+                        (merge stake-info { last-claim: stacks-block-height }))
+                    (ok rewards)
                 )
             )
         )
