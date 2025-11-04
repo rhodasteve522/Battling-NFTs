@@ -5,6 +5,8 @@
 (define-data-var tournament-counter uint u0)
 (define-data-var staking-pool uint u0)
 
+(define-map token-uris uint (string-utf8 256))
+
 (define-map nft-attributes uint {
     name: (string-ascii 50),
     attack: uint,
@@ -85,6 +87,10 @@
 
 (define-read-only (get-last-token-id)
     (var-get last-token-id)
+)
+
+(define-read-only (get-token-uri (token-id uint))
+    (map-get? token-uris token-id)
 )
 
 (define-read-only (get-nft-attributes (token-id uint))
@@ -192,6 +198,16 @@
             })
             (var-set last-token-id token-id)
             (ok token-id)
+        )
+    )
+)
+
+(define-public (set-token-uri (token-id uint) (uri (string-utf8 256)))
+    (let ((owner (unwrap! (nft-get-owner? battle-nft token-id) err-nft-not-found)))
+        (begin
+            (asserts! (is-eq tx-sender owner) err-not-owner)
+            (map-set token-uris token-id uri)
+            (ok true)
         )
     )
 )
